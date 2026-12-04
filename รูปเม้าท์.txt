@@ -1,0 +1,524 @@
+-- DRAGON Cursor | เมาส์ลื่นทุกเฟรม + เปิด/ปิด + เลือกสี + ปรับขนาด (สคริปต์แยก)
+
+-- ถ้าเคยรันไว้แล้ว ให้ลบตัวเก่าก่อน (กันซ้อน)
+if getgenv().DRAGON_CursorUnload then
+    pcall(getgenv().DRAGON_CursorUnload)
+end
+
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+
+local CURSOR_IMAGE = "rbxassetid://76631660114196"
+local RAINBOW_SPEED = 0.5
+
+-- ค่าที่ปรับได้จากเมนู
+local Enabled = true
+local Size = 32                 -- ขนาดเมาส์ (พิกเซล)
+local MinSize, MaxSize = 8, 80
+local RainbowMode = true
+local FixedColor = Color3.fromRGB(255, 255, 255)
+
+-- พยายามปลด FPS เป็น 240 (ได้เฉพาะ executor ที่รองรับ)
+pcall(function()
+    if setfpscap then setfpscap(240) end
+end)
+
+local function MakeGui(Name, Order)
+    local G = Instance.new("ScreenGui")
+    G.Name = Name
+    G.ResetOnSpawn = false
+    G.IgnoreGuiInset = true
+    G.DisplayOrder = Order
+    G.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    local ok = pcall(function()
+        G.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+    end)
+    if not ok or not G.Parent then
+        G.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+    end
+    return G
+end
+
+-- ===================== ตัวเมาส์ =====================
+local CursorGui = MakeGui("DRAGON_Cursor", 2147483647)
+
+-- เมาส์ชัด: รูปหลัก + ขอบดำรอบด้าน (มองเห็นชัดทุกพื้นหลัง)
+local Cursor = Instance.new("Frame")
+Cursor.Name = "Cursor"
+Cursor.BackgroundTransparency = 1
+Cursor.BorderSizePixel = 0
+Cursor.Size = UDim2.fromOffset(Size, Size)
+Cursor.ZIndex = 9999
+Cursor.Active = false
+Cursor.Parent = CursorGui
+
+local Outlines = {}
+for _, Dir in ipairs({{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,1},{-1,1},{1,-1}}) do
+    local O = Instance.new("ImageLabel")
+    O.BackgroundTransparency = 1
+    O.BorderSizePixel = 0
+    O.Image = CURSOR_IMAGE
+    O.ImageColor3 = Color3.new(0, 0, 0)
+    O.Size = UDim2.fromScale(1, 1)
+    O.ZIndex = 9998
+    O.Active = false
+    O.Parent = Cursor
+    Outlines[O] = Dir
+end
+
+local CursorMain = Instance.new("ImageLabel")
+CursorMain.Name = "Main"
+CursorMain.BackgroundTransparency = 1
+CursorMain.BorderSizePixel = 0
+CursorMain.Image = CURSOR_IMAGE
+CursorMain.Size = UDim2.fromScale(1, 1)
+CursorMain.ZIndex = 9999
+CursorMain.Active = false
+CursorMain.Parent = Cursor
+
+local function ApplyCursorSize()
+    Cursor.Size = UDim2.fromOffset(Size, Size)
+    local T = math.max(1.5, Size / 14) -- ความหนาขอบดำ
+    for O, Dir in pairs(Outlines) do
+        O.Position = UDim2.fromOffset(Dir[1] * T, Dir[2] * T)
+    end
+end
+ApplyCursorSize()
+
+local OldIconEnabled = UIS.MouseIconEnabled
+
+local function ApplyEnabled()
+    Cursor.Visible = Enabled
+    UIS.MouseIconEnabled = not Enabled -- ปิดเมาส์เรา = เอาเมาส์เดิมของ Roblox กลับมา
+end
+ApplyEnabled()
+
+-- อัปเดตก่อนวาดทุกเฟรม = ไม่หน่วง ตามเมาส์ทันที
+local Connection = RunService.RenderStepped:Connect(function()
+    if not Enabled then return end
+    local Pos = UIS:GetMouseLocation()
+    Cursor.Position = UDim2.fromOffset(Pos.X - 1, Pos.Y - 1)
+    CursorMain.ImageColor3 = RainbowMode
+        and Color3.fromHSV((os.clock() * RAINBOW_SPEED) % 1, 1, 1)
+        or FixedColor
+    UIS.MouseIconEnabled = false -- กันเกมเปิดเมาส์เดิมกลับมา
+end)
+
+-- ===================== โหมดหน้าจอ/กล้อง =====================
+-- normal = ปกติ | follow = ขยับเมาส์แล้วหน้าจอขยับตาม | freeze = ขยับเมาส์แล้วหน้าจอห้ามขยับ
+local CAS = game:GetService("ContextActionService")
+local Mode = "freeze"
+local MouseMoved = false
+local FrozenRot = workspace.CurrentCamera.CFrame.Rotation
+local ACTION = "DRAGON_FreezeCamera"
+
+local MoveConn = UIS.InputChanged:Connect(function(Input)
+    if Input.UserInputType == Enum.UserInputType.MouseMovement then
+        MouseMoved = true
+    end
+end)
+
+local function SetMode(NewMode)
+    Mode = NewMode
+    CAS:UnbindAction(ACTION)
+    if Mode == "freeze" then
+        -- กลืนอินพุตเมาส์ไม่ให้สคริปต์กล้องของเกมได้รับ
+        CAS:BindActionAtPriority(ACTION, function()
+            return Enum.ContextActionResult.Sink
+        end, false, Enum.ContextActionPriority.High.Value + 1000, Enum.UserInputType.MouseMovement)
+        FrozenRot = workspace.CurrentCamera.CFrame.Rotation
+    end
+    if Mode ~= "follow" then
+        UIS.MouseBehavior = Enum.MouseBehavior.Default
+    end
+end
+
+RunService:BindToRenderStep("DRAGON_CameraMode", Enum.RenderPriority.Camera.Value + 1, function()
+    local Cam = workspace.CurrentCamera
+    if Mode == "follow" then
+        UIS.MouseBehavior = Enum.MouseBehavior.LockCenter
+    elseif Mode == "freeze" then
+        if UIS.MouseBehavior ~= Enum.MouseBehavior.Default then
+            UIS.MouseBehavior = Enum.MouseBehavior.Default
+        end
+        if MouseMoved then
+            -- เมาส์ขยับ: ใส่มุมกล้องเดิมกลับทับ (กันเกมหมุนกล้องเอง)
+            local Dist = (Cam.CFrame.Position - Cam.Focus.Position).Magnitude
+            Cam.CFrame = CFrame.new(Cam.Focus.Position) * FrozenRot * CFrame.new(0, 0, Dist)
+        else
+            FrozenRot = Cam.CFrame.Rotation -- ยังหมุนกล้องด้วยนิ้ว/ปุ่มอื่นได้
+        end
+    end
+    MouseMoved = false
+end)
+SetMode(Mode)
+
+-- ===================== เมนู =====================
+local MenuGui = MakeGui("DRAGON_CursorMenu", 2147483646)
+
+local Panel = Instance.new("Frame")
+Panel.Size = UDim2.fromOffset(270, 0)
+Panel.AutomaticSize = Enum.AutomaticSize.Y
+Panel.Position = UDim2.new(0, 20, 0.5, -120)
+Panel.BackgroundColor3 = Color3.fromRGB(14, 17, 15)
+Panel.BorderSizePixel = 0
+Panel.Parent = MenuGui
+Instance.new("UICorner", Panel).CornerRadius = UDim.new(0, 10)
+local PanelStroke = Instance.new("UIStroke", Panel)
+PanelStroke.Color = Color3.fromRGB(202, 243, 255)
+PanelStroke.Thickness = 1.5
+
+local PanelList = Instance.new("UIListLayout", Panel)
+PanelList.Padding = UDim.new(0, 8)
+PanelList.SortOrder = Enum.SortOrder.LayoutOrder
+local PanelPad = Instance.new("UIPadding", Panel)
+PanelPad.PaddingTop = UDim.new(0, 8)
+PanelPad.PaddingBottom = UDim.new(0, 10)
+PanelPad.PaddingLeft = UDim.new(0, 10)
+PanelPad.PaddingRight = UDim.new(0, 10)
+
+local function Button(Text, Order, Parent)
+    local B = Instance.new("TextButton")
+    B.Size = UDim2.new(1, 0, 0, 34)
+    B.BackgroundColor3 = Color3.fromRGB(28, 34, 30)
+    B.BorderSizePixel = 0
+    B.Font = Enum.Font.GothamBold
+    B.Text = Text
+    B.TextSize = 16
+    B.TextColor3 = Color3.fromRGB(235, 245, 240)
+    B.AutoButtonColor = true
+    B.LayoutOrder = Order
+    B.Parent = Parent or Panel
+    Instance.new("UICorner", B).CornerRadius = UDim.new(0, 6)
+    return B
+end
+
+local function Label(Text, Order)
+    local L = Instance.new("TextLabel")
+    L.Size = UDim2.new(1, 0, 0, 20)
+    L.BackgroundTransparency = 1
+    L.Font = Enum.Font.GothamBold
+    L.Text = Text
+    L.TextSize = 15
+    L.TextXAlignment = Enum.TextXAlignment.Left
+    L.TextColor3 = Color3.fromRGB(202, 243, 255)
+    L.LayoutOrder = Order
+    L.Parent = Panel
+    return L
+end
+
+-- แถบหัว (ลากย้ายเมนูได้ + ปุ่มย่อ)
+local Title = Instance.new("Frame")
+Title.Size = UDim2.new(1, 0, 0, 30)
+Title.BackgroundTransparency = 1
+Title.LayoutOrder = 1
+Title.Parent = Panel
+
+local TitleText = Instance.new("TextLabel")
+TitleText.Size = UDim2.new(1, -44, 1, 0)
+TitleText.BackgroundTransparency = 1
+TitleText.Font = Enum.Font.GothamBlack
+TitleText.Text = "DRAGON เมาส์"
+TitleText.TextSize = 18
+TitleText.TextXAlignment = Enum.TextXAlignment.Left
+TitleText.TextColor3 = Color3.new(1, 1, 1)
+TitleText.Parent = Title
+
+local Collapse = Button("−", 0, Title)
+Collapse.Size = UDim2.fromOffset(36, 28)
+Collapse.Position = UDim2.new(1, -36, 0, 1)
+
+-- ส่วนตัวเมนู (ย่อ/ขยายได้)
+local Body = Instance.new("Frame")
+Body.Size = UDim2.new(1, 0, 0, 0)
+Body.AutomaticSize = Enum.AutomaticSize.Y
+Body.BackgroundTransparency = 1
+Body.LayoutOrder = 2
+Body.Parent = Panel
+local BodyList = Instance.new("UIListLayout", Body)
+BodyList.Padding = UDim.new(0, 8)
+BodyList.SortOrder = Enum.SortOrder.LayoutOrder
+
+-- ย้ายชิ้นส่วนที่เหลือเข้า Body
+local function BodyButton(Text, Order)
+    return Button(Text, Order, Body)
+end
+local function BodyLabel(Text, Order)
+    local L = Label(Text, Order)
+    L.Parent = Body
+    return L
+end
+
+-- ปุ่มเปิด/ปิดเมาส์
+local ToggleBtn = BodyButton("", 1)
+local function RefreshToggle()
+    ToggleBtn.Text = Enabled and "เมาส์: เปิด" or "เมาส์: ปิด"
+    ToggleBtn.BackgroundColor3 = Enabled and Color3.fromRGB(30, 110, 70) or Color3.fromRGB(120, 40, 40)
+end
+RefreshToggle()
+ToggleBtn.MouseButton1Click:Connect(function()
+    Enabled = not Enabled
+    ApplyEnabled()
+    RefreshToggle()
+end)
+
+-- โหมดหน้าจอ
+BodyLabel("หน้าจอเวลาขยับเมาส์", 2)
+local ModeRow = Instance.new("Frame")
+ModeRow.Size = UDim2.new(1, 0, 0, 36)
+ModeRow.BackgroundTransparency = 1
+ModeRow.LayoutOrder = 3
+ModeRow.Parent = Body
+local ModeLayout = Instance.new("UIListLayout", ModeRow)
+ModeLayout.FillDirection = Enum.FillDirection.Horizontal
+ModeLayout.Padding = UDim.new(0, 5)
+
+local ModeButtons = {}
+local function RefreshModes()
+    for Name, B in pairs(ModeButtons) do
+        B.BackgroundColor3 = (Name == Mode) and Color3.fromRGB(30, 110, 70) or Color3.fromRGB(28, 34, 30)
+    end
+end
+for _, M in ipairs({{"normal", "ปกติ"}, {"follow", "ตามเมาส์"}, {"freeze", "ล็อกจอ"}}) do
+    local B = Button(M[2], 0, ModeRow)
+    B.Size = UDim2.new(1/3, -4, 1, 0)
+    B.TextSize = 14
+    ModeButtons[M[1]] = B
+    B.MouseButton1Click:Connect(function()
+        SetMode(M[1])
+        RefreshModes()
+    end)
+end
+RefreshModes()
+
+local ModeHint = Instance.new("TextLabel")
+ModeHint.Size = UDim2.new(1, 0, 0, 32)
+ModeHint.BackgroundTransparency = 1
+ModeHint.Font = Enum.Font.Gotham
+ModeHint.TextSize = 12
+ModeHint.TextWrapped = true
+ModeHint.TextXAlignment = Enum.TextXAlignment.Left
+ModeHint.TextColor3 = Color3.fromRGB(170, 190, 180)
+ModeHint.Text = "ตามเมาส์ = ขยับเมาส์แล้วจอหมุนตาม (เมาส์ถูกล็อกกลางจอ ให้กดเมนูด้วยนิ้ว)  |  ล็อกจอ = ขยับเมาส์แล้วจอไม่หมุน"
+ModeHint.LayoutOrder = 4
+ModeHint.Parent = Body
+
+-- เลือกสี
+BodyLabel("สีเมาส์", 12)
+local Grid = Instance.new("Frame")
+Grid.Size = UDim2.new(1, 0, 0, 0)
+Grid.AutomaticSize = Enum.AutomaticSize.Y
+Grid.BackgroundTransparency = 1
+Grid.LayoutOrder = 13
+Grid.Parent = Body
+local GridLayout = Instance.new("UIGridLayout", Grid)
+GridLayout.CellSize = UDim2.fromOffset(40, 40)
+GridLayout.CellPadding = UDim2.fromOffset(6, 6)
+GridLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+local Swatches = {
+    Color3.fromRGB(255, 255, 255), Color3.fromRGB(255, 40, 40),
+    Color3.fromRGB(255, 140, 0),   Color3.fromRGB(255, 230, 0),
+    Color3.fromRGB(60, 230, 90),   Color3.fromRGB(0, 230, 230),
+    Color3.fromRGB(50, 120, 255),  Color3.fromRGB(170, 70, 255),
+    Color3.fromRGB(255, 90, 200),  Color3.fromRGB(0, 0, 0),
+}
+
+-- ปุ่มสายรุ้ง (ตัวแรก)
+local RainbowBtn = Instance.new("TextButton")
+RainbowBtn.LayoutOrder = 0
+RainbowBtn.BackgroundTransparency = 1
+RainbowBtn.BorderSizePixel = 0
+RainbowBtn.Text = ""
+RainbowBtn.Parent = Grid
+Instance.new("UICorner", RainbowBtn).CornerRadius = UDim.new(0, 6)
+
+local RainbowFill = Instance.new("Frame")
+RainbowFill.Size = UDim2.fromScale(1, 1)
+RainbowFill.BackgroundColor3 = Color3.new(1, 1, 1)
+RainbowFill.BorderSizePixel = 0
+RainbowFill.Parent = RainbowBtn
+Instance.new("UICorner", RainbowFill).CornerRadius = UDim.new(0, 6)
+local RainbowGrad = Instance.new("UIGradient", RainbowFill)
+RainbowGrad.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromHSV(0, 1, 1)),
+    ColorSequenceKeypoint.new(0.2, Color3.fromHSV(0.2, 1, 1)),
+    ColorSequenceKeypoint.new(0.4, Color3.fromHSV(0.45, 1, 1)),
+    ColorSequenceKeypoint.new(0.6, Color3.fromHSV(0.62, 1, 1)),
+    ColorSequenceKeypoint.new(0.8, Color3.fromHSV(0.8, 1, 1)),
+    ColorSequenceKeypoint.new(1, Color3.fromHSV(0.95, 1, 1)),
+})
+
+local RainbowText = Instance.new("TextLabel")
+RainbowText.Size = UDim2.fromScale(1, 1)
+RainbowText.BackgroundTransparency = 1
+RainbowText.Font = Enum.Font.GothamBlack
+RainbowText.Text = "รุ้ง"
+RainbowText.TextSize = 15
+RainbowText.TextColor3 = Color3.new(1, 1, 1)
+RainbowText.TextStrokeTransparency = 0.2
+RainbowText.ZIndex = 2
+RainbowText.Parent = RainbowBtn
+
+local RainbowStroke = Instance.new("UIStroke", RainbowBtn)
+RainbowStroke.Thickness = 3
+RainbowStroke.Color = Color3.fromRGB(202, 243, 255)
+
+local Strokes = { [RainbowBtn] = RainbowStroke }
+local function Highlight(Selected)
+    for Btn, Stroke in pairs(Strokes) do
+        Stroke.Transparency = (Btn == Selected) and 0 or 1
+    end
+end
+Highlight(RainbowBtn)
+
+RainbowBtn.MouseButton1Click:Connect(function()
+    RainbowMode = true
+    Highlight(RainbowBtn)
+end)
+
+for Index, Col in ipairs(Swatches) do
+    local S = Instance.new("TextButton")
+    S.LayoutOrder = Index
+    S.BackgroundColor3 = Col
+    S.BorderSizePixel = 0
+    S.Text = ""
+    S.Parent = Grid
+    Instance.new("UICorner", S).CornerRadius = UDim.new(0, 6)
+    local St = Instance.new("UIStroke", S)
+    St.Thickness = 3
+    St.Color = Color3.fromRGB(202, 243, 255)
+    Strokes[S] = St
+    St.Transparency = 1
+    S.MouseButton1Click:Connect(function()
+        RainbowMode = false
+        FixedColor = Col
+        Highlight(S)
+    end)
+end
+
+-- ปรับขนาด (ปุ่มกด)
+BodyLabel("ขนาดเมาส์", 14)
+local SizeRow = Instance.new("Frame")
+SizeRow.Size = UDim2.new(1, 0, 0, 36)
+SizeRow.BackgroundTransparency = 1
+SizeRow.LayoutOrder = 15
+SizeRow.Parent = Body
+
+local Minus = Button("−", 0, SizeRow)
+Minus.Size = UDim2.new(0.28, -4, 1, 0)
+local SizeText = Instance.new("TextLabel")
+SizeText.Size = UDim2.new(0.44, 0, 1, 0)
+SizeText.Position = UDim2.fromScale(0.28, 0)
+SizeText.BackgroundTransparency = 1
+SizeText.Font = Enum.Font.GothamBold
+SizeText.TextSize = 18
+SizeText.TextColor3 = Color3.new(1, 1, 1)
+SizeText.Parent = SizeRow
+local Plus = Button("+", 0, SizeRow)
+Plus.Size = UDim2.new(0.28, -4, 1, 0)
+Plus.Position = UDim2.new(0.72, 4, 0, 0)
+
+local function SetSize(N)
+    Size = math.clamp(N, MinSize, MaxSize)
+    ApplyCursorSize()
+    SizeText.Text = tostring(Size)
+end
+SetSize(Size)
+Minus.MouseButton1Click:Connect(function() SetSize(Size - 2) end)
+Plus.MouseButton1Click:Connect(function() SetSize(Size + 2) end)
+
+local Presets = Instance.new("Frame")
+Presets.Size = UDim2.new(1, 0, 0, 34)
+Presets.BackgroundTransparency = 1
+Presets.LayoutOrder = 16
+Presets.Parent = Body
+local PresetLayout = Instance.new("UIListLayout", Presets)
+PresetLayout.FillDirection = Enum.FillDirection.Horizontal
+PresetLayout.Padding = UDim.new(0, 6)
+for _, P in ipairs({{"เล็ก", 16}, {"กลาง", 24}, {"ใหญ่", 40}}) do
+    local B = Button(P[1], 0, Presets)
+    B.Size = UDim2.new(1/3, -4, 1, 0)
+    B.MouseButton1Click:Connect(function() SetSize(P[2]) end)
+end
+
+-- ปรับขนาดเมนู (UI)
+local PanelScale = Instance.new("UIScale", Panel)
+PanelScale.Scale = 1
+BodyLabel("ขนาดเมนู (UI)", 20)
+local UIRow = Instance.new("Frame")
+UIRow.Size = UDim2.new(1, 0, 0, 36)
+UIRow.BackgroundTransparency = 1
+UIRow.LayoutOrder = 21
+UIRow.Parent = Body
+
+local UIMinus = Button("−", 0, UIRow)
+UIMinus.Size = UDim2.new(0.28, -4, 1, 0)
+local UIText = Instance.new("TextLabel")
+UIText.Size = UDim2.new(0.44, 0, 1, 0)
+UIText.Position = UDim2.fromScale(0.28, 0)
+UIText.BackgroundTransparency = 1
+UIText.Font = Enum.Font.GothamBold
+UIText.TextSize = 18
+UIText.TextColor3 = Color3.new(1, 1, 1)
+UIText.Parent = UIRow
+local UIPlus = Button("+", 0, UIRow)
+UIPlus.Size = UDim2.new(0.28, -4, 1, 0)
+UIPlus.Position = UDim2.new(0.72, 4, 0, 0)
+
+local function SetUIScale(N)
+    N = math.clamp(math.floor(N * 10 + 0.5) / 10, 0.5, 1.8)
+    PanelScale.Scale = N
+    UIText.Text = math.floor(N * 100 + 0.5) .. "%"
+end
+SetUIScale(1)
+UIMinus.MouseButton1Click:Connect(function() SetUIScale(PanelScale.Scale - 0.1) end)
+UIPlus.MouseButton1Click:Connect(function() SetUIScale(PanelScale.Scale + 0.1) end)
+
+-- ย่อ/ขยายเมนู
+local Collapsed = false
+Collapse.MouseButton1Click:Connect(function()
+    Collapsed = not Collapsed
+    Body.Visible = not Collapsed
+    Collapse.Text = Collapsed and "+" or "−"
+end)
+
+-- ลากย้ายเมนู (เมาส์/นิ้ว)
+local Dragging, DragStart, StartPos
+Title.InputBegan:Connect(function(Input)
+    if Input.UserInputType == Enum.UserInputType.MouseButton1
+        or Input.UserInputType == Enum.UserInputType.Touch then
+        Dragging = true
+        DragStart = Input.Position
+        StartPos = Panel.Position
+    end
+end)
+local DragMoved = UIS.InputChanged:Connect(function(Input)
+    if Dragging and (Input.UserInputType == Enum.UserInputType.MouseMovement
+        or Input.UserInputType == Enum.UserInputType.Touch) then
+        local D = Input.Position - DragStart
+        Panel.Position = UDim2.new(StartPos.X.Scale, StartPos.X.Offset + D.X,
+            StartPos.Y.Scale, StartPos.Y.Offset + D.Y)
+    end
+end)
+local DragEnded = UIS.InputEnded:Connect(function(Input)
+    if Input.UserInputType == Enum.UserInputType.MouseButton1
+        or Input.UserInputType == Enum.UserInputType.Touch then
+        Dragging = false
+    end
+end)
+
+getgenv().DRAGON_CursorUnload = function()
+    Connection:Disconnect()
+    MoveConn:Disconnect()
+    RunService:UnbindFromRenderStep("DRAGON_CameraMode")
+    CAS:UnbindAction(ACTION)
+    UIS.MouseBehavior = Enum.MouseBehavior.Default
+    DragMoved:Disconnect()
+    DragEnded:Disconnect()
+    CursorGui:Destroy()
+    MenuGui:Destroy()
+    UIS.MouseIconEnabled = OldIconEnabled
+    getgenv().DRAGON_CursorUnload = nil
+end
